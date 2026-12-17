@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.rexezuge.HMCL</id>
+
+  <name>HMCL</name>
+  <summary>A Minecraft Launcher which is multi-functional, cross-platform and popular</summary>
+  <developer_name>Rexezuge</developer_name>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0</project_license>
+
+  <url type="homepage">https://github.com/HMCL-dev/HMCL</url>
+
+  <description>
+    <p>
+      HMCL is a Minecraft launcher which supports Mod management, game customizing, auto installing (Forge, LiteLoader and OptiFine), modpack creating, UI customizing and so on.
+    </p>
+    <p>
+      Note: install org.freedesktop.Sdk.Extension.openjdk8, if you want to run minecraft older than 1.17.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.rexezuge.HMCL.desktop</launchable>
+  <releases>
+    <release date="2026-12-17" version="3.17.3"/>
+  </releases>
+  <content_rating type="oars-1.1" />
+</component>

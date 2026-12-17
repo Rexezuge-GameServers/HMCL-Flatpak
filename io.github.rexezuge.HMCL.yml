@@ -1,0 +1,65 @@
+id: io.github.rexezuge.HMCL
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.openjdk25
+rename-desktop-file: HMCL.desktop
+rename-appdata-file: HMCL.appdata.xml
+rename-icon: HMCL
+separate-locales: false
+command: HMCL
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --device=dri
+  - --persist=.minecraft
+  - --env=PATH=/app/jre/bin:/app/jre-8/bin:/usr/bin:/app/bin
+
+add-extensions:
+  org.freedesktop.Sdk.Extension.openjdk8:
+    version: '26.08'
+    directory: jdk8 # this is relative to /app
+    no-autodownload: true
+
+modules:
+  - name: openjdk
+    buildsystem: simple
+    build-commands:
+      - "/usr/lib/sdk/openjdk25/install.sh"
+  - name: HMCL
+    buildsystem: simple
+    build-options:
+      no-debuginfo: true
+    build-commands:
+      - install -Dm644 HMCL.jar -t /app/HMCL
+      - install -Dm755 HMCL.sh /app/bin/HMCL
+      - install -Dm644 HMCL.desktop -t /app/share/applications
+      - install -Dm644 HMCL.png -t /app/share/icons/hicolor/256x256/apps
+      - install -Dm644 HMCL.appdata.xml -t /app/share/metainfo
+    sources:
+      - type: file
+        dest-filename: HMCL.jar
+        url: https://github.com/HMCL-dev/HMCL/releases/download/v3.17.3/HMCL-3.17.3.jar
+        sha256: 81bbcb6004f751c139cffbef0eb3d641f5e82b4c402b07da3eb3e806fbe58a4a
+
+      - type: file
+        path: HMCL.desktop
+
+      - type: file
+        path: HMCL.png
+
+      - type: file
+        path: HMCL.appdata.xml
+
+      - type: script
+        dest-filename: HMCL.sh
+        commands:
+          - export JAVA_HOME=/app/jre
+          - export PATH=/app/jre/bin:/usr/bin
+          - mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/HMCL"
+          - cd "${XDG_DATA_HOME:-$HOME/.local/share}/HMCL" || (echo "Can't open HMCL data dir" && exit 1)
+          - exec java -XX:MinHeapFreeRatio=5 -XX:MaxHeapFreeRatio=15 -jar /app/HMCL/HMCL.jar "$@"

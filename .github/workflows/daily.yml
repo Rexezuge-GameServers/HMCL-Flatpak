@@ -1,0 +1,231 @@
+name: Daily HMCL Flatpak Release
+
+on:
+  schedule:
+    # Daily upstream check (off-peak minute to avoid cron congestion).
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild and re-release even if the version is unchanged
+        type: boolean
+        default: false
+        required: false
+  push:
+    branches:
+      - main
+    paths:
+      - 'io.github.rexezuge.HMCL.yml'
+      - 'HMCL.desktop'
+      - 'HMCL.appdata.xml'
+      - 'HMCL.png'
+      - 'scripts/**'
+      - '.github/workflows/daily.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hmcl-flatpak-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Check Upstream
+    runs-on: ubuntu-latest
+    outputs:
+      hmcl_version: ${{ steps.check.outputs.HMCL_VERSION }}
+      hmcl_url: ${{ steps.check.outputs.HMCL_URL }}
+      hmcl_sha256: ${{ steps.check.outputs.HMCL_SHA256 }}
+      changed: ${{ steps.check.outputs.CHANGED }}
+      keepalive: ${{ steps.check.outputs.KEEPALIVE }}
+      release_exists: ${{ steps.check.outputs.RELEASE_EXISTS }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check upstream HMCL
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # On push events the committed manifest is the source of truth;
+          # scheduled/manual runs follow upstream and may rewrite it.
+          APPLY_UPSTREAM: ${{ github.event_name != 'push' && '1' || '0' }}
+        run: bash scripts/check-upstream.sh
+
+      - name: Upload manifest files
+        uses: actions/upload-artifact@v4
+        with:
+          name: manifest-files
+          path: |
+            io.github.rexezuge.HMCL.yml
+            HMCL.appdata.xml
+          if-no-files-found: error
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.check.outputs.HMCL_VERSION }}
+          CHANGED: ${{ steps.check.outputs.CHANGED }}
+          KEEPALIVE: ${{ steps.check.outputs.KEEPALIVE }}
+          RELEASE_EXISTS: ${{ steps.check.outputs.RELEASE_EXISTS }}
+        run: |
+          {
+            echo "### HMCL Flatpak check"
+            echo "- Version: \`${VERSION}\`"
+            echo "- Manifest updated: \`${CHANGED}\`"
+            echo "- Release already exists: \`${RELEASE_EXISTS}\`"
+            echo "- Keepalive commit needed: \`${KEEPALIVE}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build Flatpak (${{ matrix.variant.arch }})
+    needs: update
+    # Skip the (expensive) build when nothing changed, a release for this
+    # version already exists, and this is not a forced/push run. The release
+    # job still runs so a due keepalive commit can be pushed.
+    if: >-
+      needs.update.outputs.changed == 'true' ||
+      github.event.inputs.force == 'true' ||
+      github.event_name == 'push' ||
+      needs.update.outputs.release_exists != 'true'
+    runs-on: ${{ matrix.variant.runner }}
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
+      options: --privileged
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Apply updated manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: manifest-files
+
+      - name: Build Flatpak
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: io.github.rexezuge.HMCL-${{ needs.update.outputs.hmcl_version }}-${{ matrix.variant.arch }}.flatpak
+          manifest-path: io.github.rexezuge.HMCL.yml
+          arch: ${{ matrix.variant.arch }}
+          cache-key: flatpak-builder-${{ hashFiles('io.github.rexezuge.HMCL.yml') }}-${{ matrix.variant.arch }}
+          verbose: true
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.variant.arch }}
+          path: io.github.rexezuge.HMCL-${{ needs.update.outputs.hmcl_version }}-${{ matrix.variant.arch }}.flatpak
+          if-no-files-found: error
+
+  release:
+    name: Commit And Release
+    needs:
+      - update
+      - build
+    if: >-
+      !cancelled() &&
+      needs.update.result == 'success' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HMCL_VERSION: ${{ needs.update.outputs.hmcl_version }}
+      HMCL_URL: ${{ needs.update.outputs.hmcl_url }}
+      HMCL_SHA256: ${{ needs.update.outputs.hmcl_sha256 }}
+      CHANGED: ${{ needs.update.outputs.changed }}
+      KEEPALIVE: ${{ needs.update.outputs.keepalive }}
+      BUILD_RESULT: ${{ needs.build.result }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download updated manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: manifest-files
+
+      - name: Download bundles
+        if: env.BUILD_RESULT == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bundle-*
+          merge-multiple: true
+
+      # Only the default branch receives bot commits. Pushes made with
+      # GITHUB_TOKEN do not retrigger workflows, so this cannot loop.
+      - name: Commit version bump
+        if: env.CHANGED == 'true' && github.ref_name == github.event.repository.default_branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add io.github.rexezuge.HMCL.yml HMCL.appdata.xml
+          if git diff --cached --quiet; then
+            echo "Nothing to commit (files already up to date)."
+            exit 0
+          fi
+          git commit -m "BUILD: Update HMCL To v${HMCL_VERSION}" \
+            -m "Downloaded from ${HMCL_URL}
+          SHA256: ${HMCL_SHA256}
+
+          Bundles are built for x86_64 and aarch64 and attached to the v${HMCL_VERSION} release."
+          git push origin "HEAD:${{ github.ref_name }}"
+
+      # GitHub disables scheduled workflows after 60 days without repo
+      # activity. One empty commit every ~30 quiet days keeps it alive;
+      # version-bump commits reset the clock on their own.
+      - name: Push keepalive commit
+        if: >-
+          env.CHANGED != 'true' &&
+          env.KEEPALIVE == 'true' &&
+          github.event_name == 'schedule' &&
+          github.ref_name == github.event.repository.default_branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "CHORE: Daily Upstream Check" \
+            -m "No new HMCL release (still v${HMCL_VERSION}). This empty commit keeps scheduled workflows enabled."
+          git push origin "HEAD:${{ github.ref_name }}"
+
+      - name: Publish GitHub Release
+        if: env.BUILD_RESULT == 'success'
+        run: |
+          bundles=(io.github.rexezuge.HMCL-"${HMCL_VERSION}"-*.flatpak)
+          notes_file="$(mktemp)"
+          {
+            echo "HMCL v${HMCL_VERSION} packaged as a Flatpak (unofficial)."
+            echo
+            echo "- Upstream: ${HMCL_URL}"
+            echo "- Jar SHA256: \`${HMCL_SHA256}\`"
+            echo "- Runtime: org.freedesktop.Platform 26.08 with OpenJDK 25"
+            echo
+            echo "## Install"
+            echo
+            echo '```bash'
+            echo "flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
+            echo "flatpak install --user -y ./io.github.rexezuge.HMCL-v${HMCL_VERSION}-<arch>.flatpak"
+            echo '```'
+            echo
+            echo "Replace \`<arch>\` with \`x86_64\` or \`aarch64\` matching your system."
+          } > "$notes_file"
+
+          if gh release view "v${HMCL_VERSION}" >/dev/null 2>&1; then
+            echo "Release v${HMCL_VERSION} already exists; uploading bundles with --clobber."
+            gh release upload "v${HMCL_VERSION}" "${bundles[@]}" --clobber
+          else
+            gh release create "v${HMCL_VERSION}" "${bundles[@]}" \
+              --title "HMCL v${HMCL_VERSION} (Flatpak)" \
+              --notes-file "$notes_file" \
+              --target "${{ github.ref_name }}"
+          fi

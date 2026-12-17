@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=HMCL
+Comment=HMCL is a Minecraft launcher which supports Mod management, game customizing, auto installing (Forge, LiteLoader and OptiFine), modpack creating, UI customizing and so on.
+Exec=HMCL
+Icon=io.github.rexezuge.HMCL
+Categories=Game;Java;
+Terminal=false
+StartupNotify=false
+StartupWMClass=io.github.rexezuge.HMCL
+Keywords=hmcl;mc;minecraft
