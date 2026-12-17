@@ -1,0 +1,120 @@
+name: Backup Upstream HMCL to Azure DevOps (Daily)
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    # Daily upstream backup, offset from daily.yml (03:17) to avoid
+    # cron congestion. Scheduled workflows only run from the default branch.
+    - cron: '47 4 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  backup-upstream-hmcl-to-azure-devops:
+    if: ${{ !github.event.repository.fork }}
+    name: Backup Upstream HMCL main Branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      # Upstream HMCL-dev/HMCL is public, so no credentials are needed;
+      # persist-credentials: false keeps this repo's GITHUB_TOKEN out of it.
+      - name: Checkout Upstream HMCL
+        uses: actions/checkout@v6
+        with:
+          repository: HMCL-dev/HMCL
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Configure Git
+        run: |
+          git config user.name "Actions"
+          git config user.email "actions@github.com"
+
+      # Azure DevOps only supports SHA-1 repositories. Upstream HMCL is
+      # currently SHA-1, so it can be pushed directly (incremental after
+      # the first run). If upstream ever switches to SHA-256, transcode
+      # main into a fresh SHA-1 repository via fast-export/fast-import
+      # first, exactly as azure-devops-backup.yml does for this repo;
+      # this rewrites object IDs (and drops signatures, which cannot
+      # survive rehashing) while preserving history, authorship, dates,
+      # messages, file contents, and modes.
+      - name: Resolve Push Source
+        id: source
+        run: |
+          set -o pipefail
+          format="$(git rev-parse --show-object-format)"
+          echo "Upstream HMCL object format: ${format}"
+          if [ "${format}" = "sha256" ]; then
+            dest="${RUNNER_TEMP}/sha1-backup"
+            rm -rf "${dest}"
+            git init --object-format=sha1 --initial-branch=main "${dest}"
+            git fast-export --signed-commits=strip main \
+              | git -C "${dest}" fast-import --quiet
+            git -C "${dest}" fsck --full
+            test "$(git -C "${dest}" rev-parse --show-object-format)" = sha1
+            test "$(git rev-list --count main)" = "$(git -C "${dest}" rev-list --count main)"
+            echo "path=${dest}" >> "${GITHUB_OUTPUT}"
+          elif [ "${format}" = "sha1" ]; then
+            echo "path=${GITHUB_WORKSPACE}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::error::Unexpected upstream object format: ${format}"
+            exit 1
+          fi
+
+      # Reuses the SSH key that already pushes the HMCL-Flatpak backup;
+      # the same public key only needs to be authorized on the new
+      # upstream-backup Azure repo. The repo URL is a separate secret:
+      # BACKUP_REPO_AZURE_DEVOPS_REPO_URL points at the HMCL-Flatpak
+      # backup repo, and force-pushing upstream main there would
+      # overwrite that backup.
+      - name: Set Up SSH for Backup Repo
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.BACKUP_REPO_AZURE_DEVOPS_SSH_KEY }}
+        run: |
+          if [ -z "${SSH_PRIVATE_KEY}" ]; then
+            echo "::error::Secret BACKUP_REPO_AZURE_DEVOPS_SSH_KEY is not set."
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          echo "${SSH_PRIVATE_KEY}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          echo -e "Host *\n\tStrictHostKeyChecking no\n" > ~/.ssh/config
+          # Ensure ssh-agent is running
+          eval "$(ssh-agent -s)"
+          ssh-add ~/.ssh/id_rsa
+
+      - name: Add SSH Remote and Push main Branch
+        env:
+          REMOTE_REPO_URL: ${{ secrets.UPSTREAM_HMCL_BACKUP_AZURE_DEVOPS_REPO_URL }}
+          PUSH_SOURCE: ${{ steps.source.outputs.path }}
+        run: |
+          if [ -z "${REMOTE_REPO_URL}" ]; then
+            echo "::error::Secret UPSTREAM_HMCL_BACKUP_AZURE_DEVOPS_REPO_URL is not set."
+            exit 1
+          fi
+          git -C "${PUSH_SOURCE}" remote add backup "${REMOTE_REPO_URL}"
+          git -C "${PUSH_SOURCE}" push --force backup main:main
+
+      - name: Verify Azure Backup Matches Pushed main
+        env:
+          REMOTE_REPO_URL: ${{ secrets.UPSTREAM_HMCL_BACKUP_AZURE_DEVOPS_REPO_URL }}
+          PUSH_SOURCE: ${{ steps.source.outputs.path }}
+        run: |
+          expected="$(git -C "${PUSH_SOURCE}" rev-parse refs/heads/main)"
+          actual="$(git ls-remote "${REMOTE_REPO_URL}" refs/heads/main | awk '{print $1}')"
+          echo "Expected (pushed) main: ${expected}"
+          echo "Actual Azure main:      ${actual}"
+          test -n "${actual}"
+          test "${expected}" = "${actual}"
+          {
+            echo "### Upstream HMCL Azure backup"
+            echo "- Pushed \`main\`: \`${expected}\`"
+            echo "- Azure DevOps \`main\`: \`${actual}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
