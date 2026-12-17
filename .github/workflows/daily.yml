@@ -41,8 +41,24 @@ jobs:
       keepalive: ${{ steps.check.outputs.KEEPALIVE }}
       release_exists: ${{ steps.check.outputs.RELEASE_EXISTS }}
     steps:
+      # This repo uses SHA-256 object format. Git < 2.44 cannot negotiate it
+      # over protocol v2 ("mismatched algorithms: client sha1; server sha256"),
+      # which is what ubuntu-latest ships. Upgrade git first when needed.
+      - name: Ensure Git Supports SHA-256 Repositories
+        run: |
+          ver="$(git --version | grep -oE '[0-9]+\.[0-9]+' | head -n1)"
+          echo "git ${ver} (need >= 2.44)"
+          if [ "$(printf '2.44\n%s\n' "$ver" | sort -V | head -n1)" != "2.44" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq software-properties-common
+            sudo add-apt-repository -y ppa:git-core/ppa
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq git
+          fi
+          git --version
+
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -103,8 +119,23 @@ jobs:
           - arch: aarch64
             runner: ubuntu-24.04-arm
     steps:
+      # Same SHA-256 repo constraint as the host jobs: make sure the git
+      # inside this container can negotiate object format over protocol v2.
+      - name: Ensure Git Supports SHA-256 Repositories
+        run: |
+          ver="$(git --version | grep -oE '[0-9]+\.[0-9]+' | head -n1)"
+          echo "git ${ver} (need >= 2.44)"
+          if [ "$(printf '2.44\n%s\n' "$ver" | sort -V | head -n1)" != "2.44" ]; then
+            if command -v dnf >/dev/null 2>&1; then
+              dnf install -y git
+            elif command -v apt-get >/dev/null 2>&1; then
+              apt-get update -qq && apt-get install -y -qq git
+            fi
+          fi
+          git --version
+
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Apply updated manifest
         uses: actions/download-artifact@v4
@@ -146,8 +177,22 @@ jobs:
       KEEPALIVE: ${{ needs.update.outputs.keepalive }}
       BUILD_RESULT: ${{ needs.build.result }}
     steps:
+      # See the update job: SHA-256 repo needs git >= 2.44 for protocol v2.
+      - name: Ensure Git Supports SHA-256 Repositories
+        run: |
+          ver="$(git --version | grep -oE '[0-9]+\.[0-9]+' | head -n1)"
+          echo "git ${ver} (need >= 2.44)"
+          if [ "$(printf '2.44\n%s\n' "$ver" | sort -V | head -n1)" != "2.44" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq software-properties-common
+            sudo add-apt-repository -y ppa:git-core/ppa
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq git
+          fi
+          git --version
+
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
