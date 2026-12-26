@@ -17,6 +17,7 @@ finish-args:
   - --socket=pulseaudio
   - --device=dri
   - --persist=.minecraft
+  - --filesystem=xdg-download:ro
   - --env=PATH=/app/jre/bin:/app/jre-8/bin:/usr/bin:/app/bin
 
 add-extensions:
